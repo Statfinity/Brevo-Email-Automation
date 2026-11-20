@@ -1,0 +1,110 @@
+[
+  {
+    "id": 6,
+    "name": "Quote follow-up day 30",
+    "subject": "Should I keep your quote #{{ params.QuoteNumber }} open?",
+    "sender_name": "Danny Thomas Party Rentals.com",
+    "sender_email": "Nima@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.EventDate",
+      "params.FirstName",
+      "params.QuoteNumber",
+      "params.SalespersonEmail",
+      "params.SalespersonName"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-18T09:53:29.000Z"
+  },
+  {
+    "id": 5,
+    "name": "Quote follow-up day 14",
+    "subject": "Can I help with your quote #{{ params.QuoteNumber }}?",
+    "sender_name": "Danny Thomas Party Rentals.com",
+    "sender_email": "Nima@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.FirstName",
+      "params.QuoteNumber",
+      "params.SalespersonEmail",
+      "params.SalespersonName"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-18T09:53:06.000Z"
+  },
+  {
+    "id": 4,
+    "name": "Quote follow-up day 7",
+    "subject": "Reserve your rentals for {{ params.EventDate }}",
+    "sender_name": "Danny Thomas Party Rentals.com",
+    "sender_email": "Nima@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.EventDate",
+      "params.FirstName",
+      "params.SalespersonEmail",
+      "params.SalespersonName"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-18T09:52:27.000Z"
+  },
+  {
+    "id": 3,
+    "name": "Quote follow-up day 3",
+    "subject": "Your quote #{{ params.QuoteNumber }} for {{ params.EventDate }}",
+    "sender_name": "Danny Thomas Party Rentals.com",
+    "sender_email": "Nima@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.EventDate",
+      "params.FirstName",
+      "params.QuoteNumber",
+      "params.SalespersonEmail",
+      "params.SalespersonName"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-18T09:47:27.000Z"
+  },
+  {
+    "id": 2,
+    "name": "Pick up template test",
+    "subject": "Pick Up Schedule – {{ params.Pickup_Date }} – Contract #{{ params.Contract_Number }}***Please secure equipment when not in use and always protect equipment from the weather to avoid charges for damaged rental items. Rental equipment cannot sit in the rain, on wet grass or in an area with active sprinklers or sprinkler runoff. Again, please secure and protect rental items from time of delivery to time of pick-up.***",
+    "sender_name": "dannythomaspartyrentals",
+    "sender_email": "marketing@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.Contract_Number",
+      "params.ETA",
+      "params.Pickup_Date"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-17T10:28:12.000Z"
+  },
+  {
+    "id": 1,
+    "name": "Delivery Schedule template test",
+    "subject": "Delivery Schedule – {{ params.Delivery_Date }} – Contract# {{ params.Contract_Number }}***Please secure equipment when not in use and always protect equipment from the weather to avoid charges for damaged rental items. Rental equipment cannot sit in the rain, on wet grass or in an area with active sprinklers or sprinkler runoff. Again, please secure and protect rental items from time of delivery to time of pick-up.***",
+    "sender_name": "dannythomaspartyrentals",
+    "sender_email": "marketing@dannythomaspartyrentals.com",
+    "reply_to": "",
+    "is_active": true,
+    "tag": "",
+    "variables": [
+      "params.Contract_Number",
+      "params.Delivery_Date",
+      "params.ETA"
+    ],
+    "detail_status": 200,
+    "modified_at": "2026-11-17T10:26:37.000Z"
+  }
+]

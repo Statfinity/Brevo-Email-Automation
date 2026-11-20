@@ -1,0 +1,8 @@
+# Never commit the API key (handoff safety rule 2)
+.env
+
+# Raw API responses can contain customer email addresses
+probe_output/
+sandbox_output/
+live_test_output/
+double_send_output/
