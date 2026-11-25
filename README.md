@@ -3,15 +3,19 @@
 Automatic emails sent through Brevo for a party rental company:
 
 1. **Reminders** the day before a delivery or pickup.
-2. **Quote follow-ups** on day 3, 7, 14 and 30 after a quote is created.
+2. **Quote follow-ups** on day 3, 7, 14 and 30 (business days) after a quote is created.
 
-The main handoff is in `brevo_handoff.md` (held separately — ask TL). Current project state, decisions and open items are in `PROJECT_CONTEXT.md`.
+The main handoff is in `brevo_handoff.md` (held separately — ask TL). Current project state, decisions and open items are in `PROJECT_CONTEXT.md` (also held separately).
 
 ## Status
 
 - **Phase 1** (read-only Brevo check): done.
-- **Phase 2** (test sends to our own inboxes): done. See `TEST_RESULTS.md`.
-- **Next**: build the `brevo-sender` Cloud Function and Cloud Scheduler jobs. BigQuery views for the daily candidate list are started in `sql/`.
+- **Phase 2** (test sends to our own inboxes): done.
+- **BigQuery views**: deployed. See `connectors/brevo_sender/sql/`.
+- **`brevo-sender` code**: built. 138 unit tests pass. End-to-end run against test views successful — 10 emails delivered to the team inbox with the right content.
+- **Stages B and D (handoff)**: blocked on fresh dispatch grid data (`nima_dispatch_dev.dispatch_log_current` stops at 2026-11-08).
+- **Next**: re-run B and D against production views when grid data catches up, then deploy to Cloud Functions + Cloud Scheduler.
+- See `TEST_RESULTS.md` for the full stage table.
 
 ## Folder layout
 
@@ -23,10 +27,11 @@ The main handoff is in `brevo_handoff.md` (held separately — ask TL). Current 
 | `double_send_test.py` | Phase 2 step 2.5. Sends the same email twice with the same idempotency key. Brevo rejects the second. Writes `double_send_output/`. |
 | `templates.json` | Phase 1 output: template IDs, names, subjects and `{{ params.X }}` variables. |
 | `findings_draft.md` | Phase 1 findings note (account, senders, template mapping). |
-| `sql/` | BigQuery DDL for the daily candidate list and the sent-emails log. See `sql/README.md`. |
+| `connectors/brevo_sender/` | The sender application. `pyproject.toml`, source in `brevo_sender/`, tests in `tests/`, SQL in `sql/`. See `connectors/brevo_sender/README.md`. |
+| `connectors/brevo_sender/sql/` | BigQuery DDL (send log, candidate views, holidays). See `connectors/brevo_sender/sql/README.md`. |
+| `connectors/brevo_sender/sql/test/` | Test variants of the candidate views, backed by inline test data. |
 | `.env.example` | Template for `.env`. Copy to `.env` and fill in values. |
-| `.gitignore` | Excludes `.env`, `*_output/` folders and `__pycache__/`. |
-| `PROJECT_CONTEXT.md` | Project state, client decisions and open items. |
+| `.gitignore` | Excludes `.env`, `*_output/` folders, `__pycache__/`, `.venv/`. |
 | `TEST_RESULTS.md` | Current pass/fail across the handoff's test stages. |
 
 Output folders (`*_output/`) contain Brevo API responses; they can include our test email addresses. All are gitignored.
@@ -36,9 +41,17 @@ Output folders (`*_output/`) contain Brevo API responses; they can include our t
 1. Copy `.env.example` to `.env` and fill in:
    - `BREVO_API_KEY` — from the client's Brevo account.
    - `TEST_RECIPIENT` — comma-separated list of inboxes **our team owns**. Never a customer address.
-2. Install Python 3.12+. Only the standard library is used; no `pip install` required.
+2. Install Python 3.11+.
+3. For the Phase 1/2 scripts: no package install needed (standard library only).
+4. For `brevo_sender`: install `uv`, then from `connectors/brevo_sender/` run `uv sync --group dev`. See its own README for day-to-day commands.
+5. For BigQuery access from your laptop: install the Google Cloud SDK, then:
+   ```powershell
+   gcloud auth application-default login
+   gcloud auth application-default set-quota-project danny-thomas-party-rentals-db
+   gcloud config set project danny-thomas-party-rentals-db
+   ```
 
-## Running the scripts
+## Running the Phase 1/2 scripts
 
 All commands run from `D:\Nima` (the parent folder), so paths are `Brevo\<script>.py`.
 
@@ -60,23 +73,37 @@ python Brevo\live_test_send.py 1 3 --to dev.statfinity@gmail.com
 python Brevo\double_send_test.py --to dev.statfinity@gmail.com
 ```
 
+## Running `brevo-sender`
+
+From `D:\Nima\Brevo\connectors\brevo_sender\`:
+
+```powershell
+# Unit tests (no network)
+uv run pytest
+
+# Dry run against test views (no Brevo call; logs to send_log)
+uv run python -m brevo_sender.main --flow reminders --use-test-views --dry-run --env-file ..\..\.env
+uv run python -m brevo_sender.main --flow quotes    --use-test-views --dry-run --env-file ..\..\.env
+
+# Real sends against test views (to TEST_RECIPIENT only)
+uv run python -m brevo_sender.main --flow reminders --use-test-views --no-dry-run --env-file ..\..\.env
+uv run python -m brevo_sender.main --flow quotes    --use-test-views --no-dry-run --env-file ..\..\.env
+
+# Later, against production views (same commands, drop --use-test-views)
+uv run python -m brevo_sender.main --flow reminders --dry-run --env-file ..\..\.env
+```
+
 ## Safety rules (short list — full list in handoff doc)
 
-1. Only `POST /smtp/email` is used for sending. The sandbox and live test scripts refuse any other write endpoint in code.
+1. Only `POST /smtp/email` is used for sending. All scripts and the Brevo client refuse any other write endpoint in code.
 2. Every real send is to a `TEST_RECIPIENT` from `.env` until the client signs off on the pilot. No customer address.
 3. `.env` is gitignored. The Brevo key never goes into code, chat, or output files (scripts redact it from saved responses).
-4. Scripts ask `yes` before any real send and do not retry.
-5. Sandbox header `X-Sib-Sandbox: drop` + idempotency key go inside the request body's `headers` object.
+4. `DRY_RUN=true` is the default. The code requires `--no-dry-run` (or `DRY_RUN=false` in env) to make real calls.
+5. Phase 1/2 scripts ask `yes` before any real send and do not retry.
+6. `brevo-sender` writes a `PENDING` row to `send_log` before each Brevo call and `SENT`/`FAILED`/`SKIPPED` after, so a rerun never re-sends and a crashed send is visible for human review.
 
 ## BigQuery
 
 - Project: `danny-thomas-party-rentals-db`, location `US`.
 - Source datasets: `nima_dispatch_dev` (dispatch grid), `POR` (orders, customers, transactions).
-- New dataset for this build: `nima_email` (send log + daily candidate views). DDL in `sql/`.
-
-## Open questions tracked in `PROJECT_CONTEXT.md`
-
-See the "Still open" list there. Current blockers for the next build step:
-
-- Contact email source (reminders and quotes).
-- Quote age counted in calendar or business days.
+- Build dataset: `nima_email` (send log + candidate views + holidays). DDL in `connectors/brevo_sender/sql/`.

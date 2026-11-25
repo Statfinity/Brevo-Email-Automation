@@ -1,8 +1,33 @@
-# Never commit the API key (handoff safety rule 2)
+# Secrets - never commit
 .env
+*.env
+!.env.example
 
-# Raw API responses can contain customer email addresses
+# Output folders - contain Brevo responses and test email addresses
 probe_output/
 sandbox_output/
 live_test_output/
 double_send_output/
+*_output/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.ruff_cache/
+
+# uv / virtual envs
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
