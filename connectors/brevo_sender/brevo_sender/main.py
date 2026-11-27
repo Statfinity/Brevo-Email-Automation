@@ -20,7 +20,8 @@ import polars as pl
 
 from brevo_sender.brevo_client import BrevoClient
 from brevo_sender.candidates import read_quote_candidates, read_reminder_candidates
-from brevo_sender.config import Config, load_config
+from brevo_sender.config import Config, ConfigError, load_config
+from brevo_sender.exceptions_report import send_exception_report
 from brevo_sender.formatters import (
     UnreadableEtaError,
     first_name_or_there,
@@ -32,6 +33,7 @@ from brevo_sender.formatters import (
 from brevo_sender.send_log import (
     LogRow,
     SendLogWriter,
+    fetch_failed_attempts,
     make_failed,
     make_pending,
     make_run_id,
@@ -127,17 +129,28 @@ def process_row(
     run_id: str,
     sandbox: bool,
     now: datetime,
+    prior_failed_attempts: int = 0,
 ) -> list[LogRow]:
     """Decide what happens for one candidate and return the resulting send_log rows.
 
     Always returns at least one row. For a successful send this is PENDING + SENT (two
     rows). For any skip or failure it is one row with the reason.
+
+    `prior_failed_attempts` is the number of previous FAILED rows for this send_key;
+    when it reaches `config.max_retries`, the row is skipped with `max_retries_exceeded`
+    without re-attempting.
     """
     flow = config.flow
     step = row.get("step")
     send_key = row["send_key"]
     contract_no = row.get("contract_no")
     recipient = row.get("recipient_email")
+
+    # 0. Max retries guard: if we've already tried this send_key to the limit,
+    #    don't attempt again. The row will show up in the exception report.
+    if prior_failed_attempts >= config.max_retries:
+        return [_skipped(flow, send_key, contract_no, step, None, recipient,
+                         "max_retries_exceeded", run_id, now)]
 
     # 1. Template lookup.
     template_id = pick_template_id(flow, step, config.template_map)
@@ -242,15 +255,38 @@ def run(
         else read_quote_candidates(config, client=bq_client)
     )
 
+    # Count of prior FAILED rows per send_key — drives the max-retries guard.
+    # Safe no-op on an empty log (returns {}).
+    try:
+        prior_failures = fetch_failed_attempts(config, client=bq_client)
+    except Exception:
+        # If this lookup fails (e.g. table not yet created in a fresh env),
+        # fall back to no-retry-history and continue.
+        prior_failures = {}
+
     log_rows: list[LogRow] = []
     for row in df.iter_rows(named=True):
+        send_key = row["send_key"]
         log_rows.extend(process_row(
             row, config=config, brevo_client=brevo_client,
             run_id=run_id, sandbox=sandbox, now=now,
+            prior_failed_attempts=prior_failures.get(send_key, 0),
         ))
 
     writer = log_writer if log_writer is not None else SendLogWriter(config)
     writer.append(log_rows)
+
+    # Fire-and-log the exception report. Any error sending it should not fail
+    # the whole run, since the send_log already captured the real work.
+    try:
+        send_exception_report(
+            config=config, brevo_client=brevo_client,
+            log_rows=log_rows, run_id=run_id, flow=config.flow,
+            sandbox=sandbox,
+        )
+    except Exception:
+        # Deliberately silent: the real work is already logged in send_log.
+        pass
 
     return RunSummary(
         flow=config.flow,
@@ -271,6 +307,75 @@ def _skip_breakdown(rows: list[LogRow]) -> dict[str, int]:
             key = r.skip_reason.split(":", 1)[0]
             out[key] = out.get(key, 0) + 1
     return out
+
+
+# -- HTTP entry point (Cloud Functions) -------------------------------------
+
+def handle_request(request):
+    """HTTP entry point for Cloud Functions Gen2.
+
+    Query parameters:
+      flow            : required, 'reminders' or 'quotes'
+      dry_run         : optional, 'true' or 'false' (default from env)
+      use_test_views  : optional, 'true' (default from env)
+      sandbox         : optional, 'true' (adds Brevo's X-Sib-Sandbox: drop)
+
+    Secrets and defaults come from env vars set at deploy time:
+      BREVO_API_KEY         (from Secret Manager; set via --set-secrets)
+      DRY_RUN, TEST_RECIPIENT, USE_TEST_VIEWS, TEMPLATE_MAP,
+      REMINDER_SENDER_EMAIL, REMINDER_SENDER_NAME, REMINDER_REPLY_TO,
+      QUOTE_SENDER_EMAIL, BQ_PROJECT, BQ_DATASET  (from --set-env-vars)
+
+    Returns (body, status_code): 200 on success, 400 on bad request,
+    500 on config error or when any send failed.
+    """
+    flow = request.args.get("flow") if hasattr(request, "args") else None
+    if flow not in ("reminders", "quotes"):
+        return ({"error": "query param 'flow' must be 'reminders' or 'quotes'"}, 400)
+
+    overrides: dict[str, str] = {}
+    dry_run_arg = request.args.get("dry_run")
+    if dry_run_arg is not None:
+        overrides["DRY_RUN"] = dry_run_arg
+    use_test_arg = request.args.get("use_test_views")
+    if use_test_arg is not None:
+        overrides["USE_TEST_VIEWS"] = use_test_arg
+
+    sandbox = (request.args.get("sandbox", "") or "").lower() in ("true", "1", "yes", "y", "on")
+
+    try:
+        config = load_config(flow=flow, overrides=overrides or None)
+    except ConfigError as e:
+        return ({"error": f"config error: {e}"}, 500)
+
+    brevo = BrevoClient(config.brevo_api_key)
+    summary = run(config, brevo_client=brevo, sandbox=sandbox)
+
+    body = {
+        "flow": summary.flow,
+        "run_id": summary.run_id,
+        "total": summary.total,
+        "sent": summary.sent,
+        "failed": summary.failed,
+        "skipped": summary.skipped,
+        "dry_run": summary.dry_run,
+    }
+    status_code = 200 if summary.failed == 0 else 500
+    return (body, status_code)
+
+
+def handle_retry_request(request):
+    """HTTP entry point for the retry CF.
+
+    Same logic as `handle_request`: reads candidates, processes rows, logs.
+    The difference is operational — this entry point is deployed as a
+    separate Cloud Function on a shorter (hourly) schedule, so failures
+    get re-attempted up to `MAX_RETRIES` before being parked in the
+    exception report with `max_retries_exceeded`.
+
+    Takes the same query params as `handle_request`.
+    """
+    return handle_request(request)
 
 
 # -- CLI --------------------------------------------------------------------

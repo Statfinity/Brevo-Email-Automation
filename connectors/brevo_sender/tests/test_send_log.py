@@ -213,6 +213,55 @@ def test_writer_table_id_uses_config():
     assert writer.table_id == "my-project.my_ds.send_log"
 
 
+# -- fetch_failed_attempts --------------------------------------------------
+
+def test_fetch_failed_attempts_returns_counts():
+    import polars as pl
+    from brevo_sender.send_log import fetch_failed_attempts
+
+    class _FakeJob:
+        def __init__(self, df):
+            self._df = df
+        def to_arrow(self):
+            return self._df.to_arrow()
+
+    class _FakeClient:
+        def __init__(self, df):
+            self._df = df
+            self.queries: list[str] = []
+        def query(self, sql: str):
+            self.queries.append(sql)
+            return _FakeJob(self._df)
+
+    df = pl.DataFrame({
+        "send_key": ["REMINDER|R-1|2026-11-28|DELIVERY", "QUOTE|Q-1|D3"],
+        "n": [2, 1],
+    })
+    client = _FakeClient(df)
+    result = fetch_failed_attempts(_cfg(), client=client)
+    assert result == {
+        "REMINDER|R-1|2026-11-28|DELIVERY": 2,
+        "QUOTE|Q-1|D3": 1,
+    }
+    assert len(client.queries) == 1
+    assert "status = 'FAILED'" in client.queries[0]
+
+
+def test_fetch_failed_attempts_empty_result():
+    import polars as pl
+    from brevo_sender.send_log import fetch_failed_attempts
+
+    class _FakeJob:
+        def to_arrow(self):
+            return pl.DataFrame(schema={"send_key": pl.String, "n": pl.Int64}).to_arrow()
+
+    class _FakeClient:
+        def query(self, sql: str):
+            return _FakeJob()
+
+    assert fetch_failed_attempts(_cfg(), client=_FakeClient()) == {}
+
+
 def test_append_propagates_load_job_exceptions():
     class _BoomJob:
         def result(self):

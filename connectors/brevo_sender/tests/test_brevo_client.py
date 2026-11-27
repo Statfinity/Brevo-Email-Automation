@@ -251,3 +251,57 @@ def test_missing_required_arg_raises(kwargs):
                          _urlopen=FakeBrevo([]), _sleep=lambda s: None)
     with pytest.raises(BrevoError):
         client.send(**_send_kwargs(**kwargs))
+
+
+# -- send_html --------------------------------------------------------------
+
+def _send_html_kwargs(**overrides) -> dict:
+    base = dict(
+        subject="[brevo-sender] failures in reminders run 20261127T160500Z",
+        html="<html><body><table><tr><td>fail</td></tr></table></body></html>",
+        to_email="dev@statfinity.local",
+        tags=["nima", "exception-report"],
+        idempotency_key="exc-idem-1",
+        sender_email="marketing@dannythomaspartyrentals.com",
+        sender_name="Danny Thomas Party Rentals",
+    )
+    base.update(overrides)
+    return base
+
+
+def test_send_html_success():
+    fake = FakeBrevo([_ok("msg-exc")])
+    client = BrevoClient("xkeysib-test", _urlopen=fake, _sleep=lambda s: None)
+
+    result = client.send_html(**_send_html_kwargs())
+
+    assert result.status == 201
+    assert result.message_id == "msg-exc"
+
+
+def test_send_html_builds_body_with_subject_and_html():
+    fake = FakeBrevo([_ok()])
+    client = BrevoClient("xkeysib-test", _urlopen=fake, _sleep=lambda s: None)
+
+    client.send_html(**_send_html_kwargs(reply_to_email="info@dannythomaspartyrentals.com"))
+
+    body = fake.requests[0]["body"]
+    assert "templateId" not in body
+    assert body["subject"] == "[brevo-sender] failures in reminders run 20261127T160500Z"
+    assert "<table>" in body["htmlContent"]
+    assert body["to"] == [{"email": "dev@statfinity.local"}]
+    assert body["replyTo"] == {"email": "info@dannythomaspartyrentals.com"}
+    assert body["headers"] == {"idempotencyKey": "exc-idem-1"}
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"subject": ""},
+    {"to_email": ""},
+    {"sender_email": ""},
+    {"idempotency_key": ""},
+])
+def test_send_html_missing_required_arg_raises(kwargs):
+    client = BrevoClient("xkeysib-test",
+                         _urlopen=FakeBrevo([]), _sleep=lambda s: None)
+    with pytest.raises(BrevoError):
+        client.send_html(**_send_html_kwargs(**kwargs))

@@ -158,6 +158,45 @@ def test_use_test_views_false_explicit():
     assert cfg.use_test_views is False
 
 
+# -- exception recipient + max retries ---------------------------------------
+
+def test_exception_recipient_defaults_none():
+    cfg = load_config(overrides=_minimal_env())
+    assert cfg.exception_recipient is None
+
+
+def test_exception_recipient_valid():
+    cfg = load_config(overrides=_minimal_env(
+        EXCEPTION_RECIPIENT="dev@statfinity.local",
+    ))
+    assert cfg.exception_recipient == "dev@statfinity.local"
+
+
+def test_exception_recipient_invalid_raises():
+    with pytest.raises(ConfigError, match="EXCEPTION_RECIPIENT"):
+        load_config(overrides=_minimal_env(EXCEPTION_RECIPIENT="not-an-email"))
+
+
+def test_max_retries_defaults_to_3():
+    cfg = load_config(overrides=_minimal_env())
+    assert cfg.max_retries == 3
+
+
+def test_max_retries_from_env():
+    cfg = load_config(overrides=_minimal_env(MAX_RETRIES="5"))
+    assert cfg.max_retries == 5
+
+
+def test_max_retries_rejects_zero_or_negative():
+    with pytest.raises(ConfigError, match="MAX_RETRIES"):
+        load_config(overrides=_minimal_env(MAX_RETRIES="0"))
+
+
+def test_max_retries_rejects_non_integer():
+    with pytest.raises(ConfigError, match="MAX_RETRIES"):
+        load_config(overrides=_minimal_env(MAX_RETRIES="three"))
+
+
 # -- .env file support -------------------------------------------------------
 
 def test_env_file_is_read(tmp_path: Path):

@@ -4,20 +4,26 @@
 -- test data instead of the real POR tables.
 --
 -- Business-day math needs a fixed "today" so expected results stay stable.
--- pretend_today = 2026-11-24 (Tue). Calibrated CreatedDates:
---   D3  = Thu 2026-11-19
---   D7  = Fri 2026-11-13
---   D14 = Wed 2026-11-04
---   D30 = Tue 2026-10-13
--- The holidays table is still used, same as production.
+-- pretend_today = 2026-11-27 (Fri, day after Thanksgiving — a holiday).
+-- Business days leading to Nov 27, in order: Nov 25, 24, 23, 20, 19, 18, 17, 16, 13, ...
 --
--- Rewritten (24 Nov 2026) to avoid a correlated subquery that referenced
--- the holidays table.
+-- Calibrated CreatedDates:
+--   D3  = Fri 2026-11-20
+--   D7  = Mon 2026-11-16
+--   D14 = Thu 2026-11-05
+--   D30 = Wed 2026-10-14
+--
+-- Quote numbers prefixed with Q27- so send_keys don't collide with earlier
+-- test-run SENT rows in send_log.
+--
+-- Expected row counts after Python processing:
+--   SENT     : 5  (Q27-001, Q27-002, Q27-003, Q27-004, Q27-008)
+--   SKIPPED  : 2  (Q27-009 invalid_email, Q27-010 no_email)
 
 CREATE OR REPLACE VIEW `danny-thomas-party-rentals-db.nima_email.quote_followup_candidates_test` AS
 WITH
 params AS (
-  SELECT DATE '2026-11-24' AS pretend_today
+  SELECT DATE '2026-11-27' AS pretend_today
 ),
 
 biz_days AS (
@@ -32,16 +38,19 @@ biz_days AS (
 
 test_quotes AS (
   SELECT * FROM UNNEST([
-    STRUCT('Q-001' AS quote_no, 'Q'  AS stat, DATE '2026-11-19' AS created_date, DATE '2026-12-15' AS event_date,
+    STRUCT('Q27-001' AS quote_no, 'Q'  AS stat, DATE '2026-11-20' AS created_date, DATE '2026-12-15' AS event_date,
            'K001' AS customer_no, 'Dan Qexample'   AS ordered_by, 'Dan Qexample'   AS contact_name,
            'Nima' AS sales_rep_name, 1 AS sales_rep_id, 'Elite' AS source),
-    STRUCT('Q-002', 'QJ', DATE '2026-11-13', DATE '2026-12-18', 'K002', 'Eva Qtwo',     'Eva Qtwo',     'Katie',  2, 'Website'),
-    STRUCT('Q-003', 'Q',  DATE '2026-11-04', DATE '2026-12-20', 'K003', 'Frank Qthree', 'Frank Qthree', 'Erica',  3, 'Elite'),
-    STRUCT('Q-004', 'Q',  DATE '2026-10-13', DATE '2027-01-10', 'K004', 'Grace Qfour',  'Grace Qfour',  'Cammy',  4, 'Elite'),
-    STRUCT('Q-005', 'Q',  DATE '2026-11-17', DATE '2026-12-15', 'K005', 'Henry Qfive',  'Henry Qfive',  'Nima',   1, 'Elite'),
-    STRUCT('Q-006', 'QC', DATE '2026-11-19', DATE '2026-12-15', 'K006', 'Ivy Qsix',     'Ivy Qsix',     'Nima',   1, 'Elite'),
-    STRUCT('Q-007', 'Q',  DATE '2026-11-19', DATE '2026-11-01', 'K007', 'Jack Qseven',  'Jack Qseven',  'Nima',   1, 'Elite'),
-    STRUCT('Q-008', 'Q',  DATE '2026-11-19', DATE '2026-12-15', 'K008', 'Kate Qeight',  'Kate Qeight',  CAST(NULL AS STRING), CAST(NULL AS INT64), 'Website')
+    STRUCT('Q27-002', 'QJ', DATE '2026-11-16', DATE '2026-12-18', 'K002', 'Eva Qtwo',     'Eva Qtwo',     'Katie',  2, 'Website'),
+    STRUCT('Q27-003', 'Q',  DATE '2026-11-05', DATE '2026-12-20', 'K003', 'Frank Qthree', 'Frank Qthree', 'Erica',  3, 'Elite'),
+    STRUCT('Q27-004', 'Q',  DATE '2026-10-14', DATE '2027-01-10', 'K004', 'Grace Qfour',  'Grace Qfour',  'Cammy',  4, 'Elite'),
+    STRUCT('Q27-005', 'Q',  DATE '2026-11-18', DATE '2026-12-15', 'K005', 'Henry Qfive',  'Henry Qfive',  'Nima',   1, 'Elite'),
+    STRUCT('Q27-006', 'QC', DATE '2026-11-20', DATE '2026-12-15', 'K006', 'Ivy Qsix',     'Ivy Qsix',     'Nima',   1, 'Elite'),
+    STRUCT('Q27-007', 'Q',  DATE '2026-11-20', DATE '2026-11-01', 'K007', 'Jack Qseven',  'Jack Qseven',  'Nima',   1, 'Elite'),
+    STRUCT('Q27-008', 'Q',  DATE '2026-11-20', DATE '2026-12-15', 'K008', 'Kate Qeight',  'Kate Qeight',  CAST(NULL AS STRING), CAST(NULL AS INT64), 'Website'),
+    -- New failure cases for the exception report demo:
+    STRUCT('Q27-009', 'Q',  DATE '2026-11-20', DATE '2026-12-15', 'K009', 'Liam Qnine',   'Liam Qnine',   'Simone', 5, 'Elite'),   -- email will be @@
+    STRUCT('Q27-010', 'Q',  DATE '2026-11-20', DATE '2026-12-15', 'K010', 'Maya Qten',    'Maya Qten',    'Katie',  2, 'Website')  -- email will be blank
   ])
 ),
 
@@ -54,7 +63,9 @@ test_customers AS (
     STRUCT('K005', 'henry@test.local'),
     STRUCT('K006', 'ivy@test.local'),
     STRUCT('K007', 'jack@test.local'),
-    STRUCT('K008', 'kate@test.local')
+    STRUCT('K008', 'kate@test.local'),
+    STRUCT('K009', 'sales@@bigclient.com'),                    -- double @@ (Python SKIP: invalid_email)
+    STRUCT('K010', '')                                         -- blank email (Python SKIP: no_email)
   ])
 ),
 

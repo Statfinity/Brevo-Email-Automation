@@ -101,6 +101,46 @@ class BrevoClient:
 
         return self._post_with_retry(SEND_PATH, body, sandbox=sandbox)
 
+    def send_html(
+        self,
+        *,
+        subject: str,
+        html: str,
+        to_email: str,
+        tags: list[str],
+        idempotency_key: str,
+        sender_email: str,
+        sender_name: str,
+        reply_to_email: str | None = None,
+        sandbox: bool = False,
+    ) -> SendResult:
+        """Send an inline-HTML email (no template). Used for the exception report."""
+        if not to_email:
+            raise BrevoError("to_email is required")
+        if not sender_email:
+            raise BrevoError("sender_email is required")
+        if not idempotency_key:
+            raise BrevoError("idempotency_key is required")
+        if not subject:
+            raise BrevoError("subject is required")
+
+        headers_block: dict[str, str] = {"idempotencyKey": idempotency_key}
+        if sandbox:
+            headers_block["X-Sib-Sandbox"] = "drop"
+
+        body: dict[str, object] = {
+            "subject": subject,
+            "htmlContent": html,
+            "to": [{"email": to_email}],
+            "tags": tags,
+            "sender": {"email": sender_email, "name": sender_name},
+            "headers": headers_block,
+        }
+        if reply_to_email:
+            body["replyTo"] = {"email": reply_to_email}
+
+        return self._post_with_retry(SEND_PATH, body, sandbox=sandbox)
+
     # -- HTTP --------------------------------------------------------------
 
     def _post_with_retry(self, path: str, body: dict, *, sandbox: bool) -> SendResult:

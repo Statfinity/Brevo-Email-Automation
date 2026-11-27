@@ -1,0 +1,20 @@
+# Files excluded from Cloud Functions deploy uploads.
+# Keeps the deployed image small and avoids pushing test/dev files.
+
+tests/
+sql/
+__pycache__/
+*.pyc
+*.pyo
+
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local-only config
+.python-version
+.env
+.env.example
+
+# Docs (not needed at runtime)
+README.md

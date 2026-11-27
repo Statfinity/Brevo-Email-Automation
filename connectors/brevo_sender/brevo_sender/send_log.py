@@ -173,3 +173,44 @@ def _default_client(project: str) -> _BigQueryLoadClient:
     # Lazy import so unit tests don't require google-cloud-bigquery installed.
     from google.cloud import bigquery
     return bigquery.Client(project=project)
+
+
+# -- Failed-attempts lookup --------------------------------------------------
+
+class _BigQueryQueryClient(Protocol):
+    def query(self, sql: str) -> "_QueryJob": ...
+
+
+class _QueryJob(Protocol):
+    def to_arrow(self) -> object: ...
+
+
+def fetch_failed_attempts(
+    config: Config,
+    *,
+    client: _BigQueryQueryClient | None = None,
+    window_hours: int = 48,
+) -> dict[str, int]:
+    """Return {send_key: number of FAILED rows} within the last `window_hours`.
+
+    The main.py orchestration uses this to enforce `MAX_RETRIES` per send_key:
+    if a row's count is already at the limit, it is SKIPPED with reason
+    `max_retries_exceeded` instead of being re-attempted.
+    """
+    sql = (
+        f"SELECT send_key, COUNT(*) AS n "
+        f"FROM `{config.bq_project}.{config.bq_dataset}.send_log` "
+        f"WHERE status = 'FAILED' "
+        f"AND logged_at > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {window_hours} HOUR) "
+        f"GROUP BY send_key"
+    )
+    bq = client or _query_client(config.bq_project)
+    import polars as pl
+    arrow_table = bq.query(sql).to_arrow()
+    df = pl.from_arrow(arrow_table)
+    return {row["send_key"]: int(row["n"]) for row in df.iter_rows(named=True)}
+
+
+def _query_client(project: str) -> _BigQueryQueryClient:
+    from google.cloud import bigquery
+    return bigquery.Client(project=project)

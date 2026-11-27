@@ -10,11 +10,17 @@ from datetime import date, datetime, timezone
 import polars as pl
 import pytest
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from brevo_sender.brevo_client import SendResult
 from brevo_sender.config import load_config
 from brevo_sender.main import (
+    RunSummary,
     build_quote_params,
     build_reminder_params,
+    handle_request,
+    handle_retry_request,
     pick_actual_recipient,
     pick_template_id,
     process_row,
@@ -274,6 +280,35 @@ def test_process_row_failure_logs_pending_then_failed():
     assert "HTTP 500" in (rows[1].skip_reason or "")
 
 
+def test_process_row_at_max_retries_is_skipped():
+    cfg = _cfg(TEST_RECIPIENT="dev@statfinity.local", DRY_RUN="false",
+               MAX_RETRIES="3")
+    brevo = FakeBrevoClient(_ok_result())
+
+    rows = process_row(
+        reminder_row(), config=cfg, brevo_client=brevo,
+        run_id=RUN_ID, sandbox=False, now=FIXED_NOW,
+        prior_failed_attempts=3,   # already hit the limit
+    )
+    assert len(rows) == 1
+    assert rows[0].status == "SKIPPED"
+    assert rows[0].skip_reason == "max_retries_exceeded"
+    assert brevo.calls == []
+
+
+def test_process_row_below_max_retries_still_sends():
+    cfg = _cfg(TEST_RECIPIENT="dev@statfinity.local", DRY_RUN="false",
+               MAX_RETRIES="3")
+    brevo = FakeBrevoClient(_ok_result())
+
+    rows = process_row(
+        reminder_row(), config=cfg, brevo_client=brevo,
+        run_id=RUN_ID, sandbox=False, now=FIXED_NOW,
+        prior_failed_attempts=2,   # 1 try left
+    )
+    assert any(r.status == "SENT" for r in rows)
+
+
 def test_process_row_quote_uses_rep_display_name_and_reply_to():
     cfg = _cfg(FLOW="quotes", TEST_RECIPIENT="dev@statfinity.local", DRY_RUN="false")
     brevo = FakeBrevoClient(_ok_result())
@@ -345,6 +380,103 @@ def test_run_dry_run_writes_only_skipped_rows():
     assert summary.failed == 0
     assert summary.skipped == {"dry_run": 2}
     assert brevo.calls == []   # no calls were made
+
+
+# -- handle_request (HTTP entry point for Cloud Functions) ------------------
+
+class FakeRequest:
+    """Minimal stand-in for Flask's request object — we only use `.args.get`."""
+    def __init__(self, args: dict | None = None):
+        self.args = args or {}
+
+
+def _ok_summary(**overrides) -> RunSummary:
+    base = dict(flow="reminders", run_id=RUN_ID, total=3, sent=3,
+                failed=0, skipped={}, dry_run=False)
+    base.update(overrides)
+    return RunSummary(**base)
+
+
+def test_handle_request_missing_flow_returns_400():
+    body, status = handle_request(FakeRequest())
+    assert status == 400
+    assert "flow" in body["error"].lower()
+
+
+def test_handle_request_invalid_flow_returns_400():
+    body, status = handle_request(FakeRequest({"flow": "garbage"}))
+    assert status == 400
+
+
+def test_handle_request_valid_flow_returns_200_and_summary():
+    req = FakeRequest({"flow": "reminders", "dry_run": "true"})
+    with patch("brevo_sender.main.load_config") as mock_load, \
+         patch("brevo_sender.main.BrevoClient") as mock_brevo_cls, \
+         patch("brevo_sender.main.run") as mock_run:
+        mock_load.return_value = SimpleNamespace(brevo_api_key="xkeysib-test")
+        mock_run.return_value = _ok_summary(sent=5, total=5)
+
+        body, status = handle_request(req)
+
+    assert status == 200
+    assert body["flow"] == "reminders"
+    assert body["sent"] == 5
+    assert body["failed"] == 0
+    # Overrides from query params propagated
+    assert mock_load.call_args.kwargs["overrides"] == {"DRY_RUN": "true"}
+    assert mock_load.call_args.kwargs["flow"] == "reminders"
+
+
+def test_handle_request_failure_returns_500():
+    req = FakeRequest({"flow": "quotes"})
+    with patch("brevo_sender.main.load_config") as mock_load, \
+         patch("brevo_sender.main.BrevoClient"), \
+         patch("brevo_sender.main.run") as mock_run:
+        mock_load.return_value = SimpleNamespace(brevo_api_key="xkeysib-test")
+        mock_run.return_value = _ok_summary(flow="quotes", sent=2, failed=1, total=3)
+
+        body, status = handle_request(req)
+
+    assert status == 500
+    assert body["failed"] == 1
+
+
+def test_handle_request_sandbox_flag_parsed_and_passed():
+    req = FakeRequest({"flow": "reminders", "sandbox": "true"})
+    with patch("brevo_sender.main.load_config") as mock_load, \
+         patch("brevo_sender.main.BrevoClient"), \
+         patch("brevo_sender.main.run") as mock_run:
+        mock_load.return_value = SimpleNamespace(brevo_api_key="xkeysib-test")
+        mock_run.return_value = _ok_summary()
+
+        handle_request(req)
+
+    assert mock_run.call_args.kwargs["sandbox"] is True
+
+
+def test_handle_retry_request_delegates_to_handle_request():
+    # Retry CF is the same logic; just verify the entry point works and
+    # returns the same shape.
+    req = FakeRequest({"flow": "reminders"})
+    with patch("brevo_sender.main.load_config") as mock_load, \
+         patch("brevo_sender.main.BrevoClient"), \
+         patch("brevo_sender.main.run") as mock_run:
+        mock_load.return_value = SimpleNamespace(brevo_api_key="xkeysib-test")
+        mock_run.return_value = _ok_summary()
+
+        body, status = handle_retry_request(req)
+
+    assert status == 200
+    assert body["flow"] == "reminders"
+
+
+def test_handle_request_config_error_returns_500():
+    req = FakeRequest({"flow": "reminders"})
+    from brevo_sender.config import ConfigError
+    with patch("brevo_sender.main.load_config", side_effect=ConfigError("BREVO_API_KEY not set")):
+        body, status = handle_request(req)
+    assert status == 500
+    assert "BREVO_API_KEY" in body["error"]
 
 
 def test_run_empty_dataframe():

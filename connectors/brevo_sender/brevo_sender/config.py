@@ -68,6 +68,16 @@ class Config:
     # Flip to false (or remove the env var) once the production views return rows.
     use_test_views: bool = False
 
+    # If set, exception reports (list of failures + skips except dry_run) are
+    # emailed to this address at the end of each run. Leave unset to disable.
+    exception_recipient: str | None = None
+
+    # Max total attempts per send_key before giving up. "3" = 1 original + 2 retries.
+    # When the number of prior FAILED rows for a send_key reaches this, the row
+    # is SKIPPED with reason "max_retries_exceeded" and shows up in the exception
+    # report but is not re-attempted.
+    max_retries: int = 3
+
 
 def load_config(
     *,
@@ -124,6 +134,23 @@ def load_config(
 
     use_test_views = _parse_bool(get("USE_TEST_VIEWS"), default=False)
 
+    exception_recipient = get("EXCEPTION_RECIPIENT")
+    if exception_recipient:
+        exception_recipient = exception_recipient.strip()
+        if not _EMAIL_RE.fullmatch(exception_recipient):
+            raise ConfigError(f"EXCEPTION_RECIPIENT is not a valid email: {exception_recipient!r}")
+
+    max_retries_raw = get("MAX_RETRIES")
+    if max_retries_raw:
+        try:
+            max_retries = int(max_retries_raw)
+        except ValueError as e:
+            raise ConfigError(f"MAX_RETRIES must be an integer, got {max_retries_raw!r}") from None
+        if max_retries < 1:
+            raise ConfigError(f"MAX_RETRIES must be >= 1, got {max_retries}")
+    else:
+        max_retries = 3
+
     return Config(
         brevo_api_key=brevo_api_key.strip(),
         flow=flow_value,
@@ -137,6 +164,8 @@ def load_config(
         bq_project=get("BQ_PROJECT", DEFAULT_BQ_PROJECT),
         bq_dataset=get("BQ_DATASET", DEFAULT_BQ_DATASET),
         use_test_views=use_test_views,
+        exception_recipient=exception_recipient,
+        max_retries=max_retries,
     )
 
 

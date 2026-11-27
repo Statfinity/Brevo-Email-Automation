@@ -4,6 +4,7 @@ Automatic emails sent through Brevo for a party rental company:
 
 1. **Reminders** the day before a delivery or pickup.
 2. **Quote follow-ups** on day 3, 7, 14 and 30 (business days) after a quote is created.
+3. **Exception reports** emailed after each run when there are any failures or non-`dry_run` skips.
 
 The main handoff is in `brevo_handoff.md` (held separately — ask TL). Current project state, decisions and open items are in `PROJECT_CONTEXT.md` (also held separately).
 
@@ -12,7 +13,8 @@ The main handoff is in `brevo_handoff.md` (held separately — ask TL). Current 
 - **Phase 1** (read-only Brevo check): done.
 - **Phase 2** (test sends to our own inboxes): done.
 - **BigQuery views**: deployed. See `connectors/brevo_sender/sql/`.
-- **`brevo-sender` code**: built. 138 unit tests pass. End-to-end run against test views successful — 10 emails delivered to the team inbox with the right content.
+- **`brevo-sender` code**: built. 172 unit tests pass. End-to-end run against test views verified (10 real emails + exception report arrived at the dev inbox with correct content).
+- **Retry CF**: `handle_retry_request` entry point ready. Same code as main; max 3 attempts per `send_key` tracked via `send_log`.
 - **Stages B and D (handoff)**: blocked on fresh dispatch grid data (`nima_dispatch_dev.dispatch_log_current` stops at 2026-11-08).
 - **Next**: re-run B and D against production views when grid data catches up, then deploy to Cloud Functions + Cloud Scheduler.
 - See `TEST_RESULTS.md` for the full stage table.
@@ -41,6 +43,7 @@ Output folders (`*_output/`) contain Brevo API responses; they can include our t
 1. Copy `.env.example` to `.env` and fill in:
    - `BREVO_API_KEY` — from the client's Brevo account.
    - `TEST_RECIPIENT` — comma-separated list of inboxes **our team owns**. Never a customer address.
+   - `EXCEPTION_RECIPIENT` — (optional) inbox for the exception report emails. Leave unset to disable.
 2. Install Python 3.11+.
 3. For the Phase 1/2 scripts: no package install needed (standard library only).
 4. For `brevo_sender`: install `uv`, then from `connectors/brevo_sender/` run `uv sync --group dev`. See its own README for day-to-day commands.
@@ -85,7 +88,7 @@ uv run pytest
 uv run python -m brevo_sender.main --flow reminders --use-test-views --dry-run --env-file ..\..\.env
 uv run python -m brevo_sender.main --flow quotes    --use-test-views --dry-run --env-file ..\..\.env
 
-# Real sends against test views (to TEST_RECIPIENT only)
+# Real sends against test views (to TEST_RECIPIENT only, plus exception report to EXCEPTION_RECIPIENT)
 uv run python -m brevo_sender.main --flow reminders --use-test-views --no-dry-run --env-file ..\..\.env
 uv run python -m brevo_sender.main --flow quotes    --use-test-views --no-dry-run --env-file ..\..\.env
 
@@ -101,9 +104,21 @@ uv run python -m brevo_sender.main --flow reminders --dry-run --env-file ..\..\.
 4. `DRY_RUN=true` is the default. The code requires `--no-dry-run` (or `DRY_RUN=false` in env) to make real calls.
 5. Phase 1/2 scripts ask `yes` before any real send and do not retry.
 6. `brevo-sender` writes a `PENDING` row to `send_log` before each Brevo call and `SENT`/`FAILED`/`SKIPPED` after, so a rerun never re-sends and a crashed send is visible for human review.
+7. After a row has been FAILED `MAX_RETRIES` times (default 3), it is SKIPPED with reason `max_retries_exceeded` and shows up in the exception report instead of being re-attempted.
 
 ## BigQuery
 
 - Project: `danny-thomas-party-rentals-db`, location `US`.
 - Source datasets: `nima_dispatch_dev` (dispatch grid), `POR` (orders, customers, transactions).
 - Build dataset: `nima_email` (send log + candidate views + holidays). DDL in `connectors/brevo_sender/sql/`.
+
+## Cloud Functions (planned)
+
+Two functions deploy from the same source folder with different entry points:
+
+| CF name | Entry point | Scheduler |
+|---|---|---|
+| `brevo-sender` | `handle_request` | Daily 16:00 PT (reminders), daily 09:30 PT (quotes) |
+| `brevo-sender-retry` | `handle_retry_request` | Hourly (both flows) |
+
+Both call the same underlying flow; the separation is operational (different schedules, cleaner Cloud Logging).
